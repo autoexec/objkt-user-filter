@@ -12,7 +12,18 @@ Three ways to filter someone:
 - **Right-click** the artwork or their name.
 - Click **"Filter"** next to anyone in a profile's followers/following list.
 
-Filtering only hides what you see — it does **not** unfollow them or change anything on your objkt account. Manage your filtered list, export/import it, or clear it from the extension's popup.
+Filtering only hides what you see. It does **not** unfollow them or change anything on your objkt account.
+
+## Managing your filtered list
+
+Click the extension's icon in the browser toolbar (if it's hidden, pin it from the puzzle-piece Extensions menu) to open the popup. There you can:
+
+- See everyone you've filtered, search by name or address, and sort the list.
+- Unfilter anyone with one click. Their tokens come back right away, no page reload needed.
+- **Export** your list to a file, as a backup or to move it to another browser or computer.
+- **Import** a list from a file. Imports merge with your current list, so nothing gets overwritten.
+- Turn filtering off and on without losing your list.
+- Clear the whole list.
 
 ## Permissions, and why
 
