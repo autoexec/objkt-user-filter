@@ -88,8 +88,20 @@ function rebuildBlocked(list) {
 
 // --- Hiding ---
 
+// Checked in this order on purpose: the grid cell (o-card-list-item) must win over any
+// inner wrapper such as <article>, or the hidden card leaves an empty slot in the grid.
+const CARD_ORDER = CARD.split(', ');
+
+function knownCard(el) {
+  for (const sel of CARD_ORDER) {
+    const c = el.closest(sel);
+    if (c) return c;
+  }
+  return null;
+}
+
 function cardOf(el) {
-  const known = el.closest(CARD);
+  const known = knownCard(el);
   if (known) return known;
   if (el.closest(EXCLUDED)) return null;
   // Fallback for unknown layouts: the ancestor that sits in a list of siblings
@@ -328,7 +340,7 @@ function maybeDetectSelf() {
 // of time (the context menu itself can't see the clicked element).
 
 document.addEventListener('contextmenu', (e) => {
-  const card = e.target.closest?.(CARD);
+  const card = e.target.closest ? cardOf(e.target) : null;
   const a = (card && card.querySelector(HOLDER_LINK)) || e.target.closest?.(PROFILE_LINK);
   const id = a && !a.closest(EXCLUDED) ? idFromHref(a.getAttribute('href')) : null;
   let data = null;
@@ -375,7 +387,7 @@ const observer = new MutationObserver((records) => {
       const id = idFromHref(a.getAttribute('href'));
       const oldId = idFromHref(r.oldValue);
       if (id === oldId) continue;
-      const card = a.closest(CARD);
+      const card = knownCard(a);
       if (card) recheckCard(card); else checkLink(a);
       a.removeAttribute(DONE);
       queueButtons(a);
