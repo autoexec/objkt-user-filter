@@ -1,0 +1,42 @@
+# Creates a GitHub release automatically whenever the version in manifest.json changes
+# on main. Release notes come from RELEASE_NOTES.md.
+#
+# Uses no third-party actions: only the GitHub CLI that comes with GitHub's own runners,
+# with the repository's built-in token.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - manifest.json
+      - RELEASE_NOTES.md
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the release for the manifest version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/contents/manifest.json?ref=$SHA" -H "Accept: application/vnd.github.raw" > manifest.json
+          VERSION=$(jq -r .version manifest.json)
+          TAG="v$VERSION"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, nothing to do."
+            exit 0
+          fi
+          if ! gh api "repos/$REPO/contents/RELEASE_NOTES.md?ref=$SHA" -H "Accept: application/vnd.github.raw" > notes.md 2>/dev/null; then
+            echo "Version $VERSION" > notes.md
+          fi
+          gh release create "$TAG" --repo "$REPO" --target "$SHA" --title "$TAG" --notes-file notes.md
+          echo "Created release $TAG"
