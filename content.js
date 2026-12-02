@@ -28,6 +28,8 @@ html:not(.${OFF_CLASS}) [${HIDDEN}]{display:none!important}
 html.${OFF_CLASS} .ouf-x,html.${OFF_CLASS} .ouf-f{display:none!important}
 .ouf-x{cursor:pointer;color:#666;font-size:11px;margin-left:2px;padding:2px 4px;border-radius:3px;display:inline-flex;align-items:center;line-height:1;vertical-align:middle;flex-shrink:0;white-space:nowrap}
 .ouf-x:hover{color:#ff4444;background:rgba(255,68,68,0.15)}
+o-card-list-item{contain-intrinsic-block-size:auto 420px}
+[data-ouf-far]{content-visibility:hidden}
 html.ouf-resolving .base-popover{opacity:0!important;pointer-events:none!important}
 .ouf-f{cursor:pointer;color:#4DAA6E;background:rgba(77,170,110,0.12);border:none;border-radius:0.5rem;padding:0.3rem 0.7rem;font-size:12px;font-weight:500;flex-shrink:0}
 `;
@@ -186,94 +188,133 @@ function recheckHidden(stillBlocked) {
 }
 
 // --- Filter buttons (idle batches) ---
+// Creator lines are collected as they appear and get their buttons in one idle batch.
+// Only new lines are looked at; the whole page is only walked at startup and after an
+// unblock.
 
-let pendingRoots = [];
+let pendingHolders = new Set();
+let pendingRows = [];
+let fullPass = false;
 let batchScheduled = false;
 
-function queueButtons(node) {
-  if (pendingRoots.length < 300) pendingRoots.push(node);
-  if (!batchScheduled) {
-    batchScheduled = true;
-    if (window.requestIdleCallback) requestIdleCallback(runButtonBatch, { timeout: 200 });
-    else setTimeout(runButtonBatch, 50);
+function scheduleBatch() {
+  if (batchScheduled) return;
+  batchScheduled = true;
+  if (window.requestIdleCallback) requestIdleCallback(runButtonBatch, { timeout: 200 });
+  else setTimeout(runButtonBatch, 50);
+}
+
+function queueEverything() {
+  fullPass = true;
+  scheduleBatch();
+}
+
+// Find the creator lines and follower rows that an added node brings in or sits inside
+function collectFor(n) {
+  const tag = n.tagName;
+  if (tag === 'O-HOLDER-LINK' || tag === 'APP-DATA-RESOLVED') {
+    pendingHolders.add(n);
+  } else {
+    const hs = n.getElementsByTagName('o-holder-link');
+    const ds = n.getElementsByTagName('app-data-resolved');
+    if (hs.length || ds.length) {
+      for (let i = 0; i < hs.length; i++) pendingHolders.add(hs[i]);
+      for (let i = 0; i < ds.length; i++) pendingHolders.add(ds[i]);
+    } else {
+      const h = n.closest(HOLDER);
+      if (h) pendingHolders.add(h);
+    }
   }
+  if (tag === 'LI' ? n.matches(FOLLOW_ROW) : false) pendingRows.push(n);
+  else if (n.firstElementChild) for (const li of n.querySelectorAll(FOLLOW_ROW)) pendingRows.push(li);
+  if (pendingHolders.size || pendingRows.length) scheduleBatch();
 }
 
 function runButtonBatch() {
   batchScheduled = false;
-  const roots = pendingRoots.length >= 300 ? [document.documentElement] : pendingRoots;
-  pendingRoots = [];
-  for (const root of roots) {
-    if (!root.isConnected) continue;
-    addCardButtons(root);
-    addRowButtons(root);
+  let holders = pendingHolders;
+  let rows = pendingRows;
+  pendingHolders = new Set();
+  pendingRows = [];
+  if (fullPass) {
+    fullPass = false;
+    holders = document.querySelectorAll(HOLDER);
+    rows = document.querySelectorAll(FOLLOW_ROW);
   }
+  for (const h of holders) if (h.isConnected) addHolderButton(h);
+  for (const r of rows) if (r.isConnected) addRowButton(r);
   maybeDetectSelf();
 }
 
-function addCardButtons(root) {
-  let scope = root;
-  if (scope.tagName === 'A' || scope.matches(HOLDER)) scope = scope.parentElement || scope;
-  else if (scope.parentElement && scope.parentElement.matches(HOLDER)) scope = scope.parentElement.parentElement || scope;
-  addCollabButtons(scope);
-  for (const a of scope.querySelectorAll(HOLDER_LINK)) {
-    if (a.hasAttribute(DONE)) continue;
+function makeX(id, title) {
+  const x = document.createElement('span');
+  x.className = 'ouf-x';
+  x.title = title;
+  x.textContent = '✕';
+  x.dataset.id = id;
+  return x;
+}
+
+function addHolderButton(holder) {
+  if (holder.hasAttribute(DONE)) return;
+  const host = holder.parentElement;
+  if (!host) return;
+  let x;
+  const a = holder.querySelector(PROFILE_LINK);
+  if (a) {
     const href = a.getAttribute('href');
     const id = idFromHref(href);
-    if (!id || !isBare(href)) { a.setAttribute(DONE, ''); continue; }
+    if (!id || !isBare(href)) { holder.setAttribute(DONE, ''); return; }
     const k = key(id);
-    if (blocked.has(k) || selfKeys.has(k)) continue; // left unmarked, rechecked if that changes
-    a.setAttribute(DONE, '');
-    if (a.closest(EXCLUDED)) continue;
-    // The holder clips its overflow, so the button goes beside it, not inside it
-    const holder = a.closest(HOLDER);
-    const host = holder.parentElement || holder;
-    if (host.querySelector(':scope > .ouf-x')) continue;
-    const btn = document.createElement('span');
-    btn.className = 'ouf-x';
-    btn.title = 'Filter this creator';
-    btn.textContent = '✕';
-    btn.dataset.id = id;
-    host.appendChild(btn);
-  }
-}
-
-function addCollabButtons(scope) {
-  const holders = scope.tagName === 'O-HOLDER-LINK' ? [scope] : scope.querySelectorAll('o-holder-link:not([' + DONE + '])');
-  for (const h of holders) {
-    if (h.hasAttribute(DONE)) continue;
-    const btn = collabButton(h);
-    if (!btn) continue;
-    h.setAttribute(DONE, '');
-    if (h.closest(EXCLUDED)) continue;
-    const host = h.parentElement || h;
-    if (host.querySelector(':scope > .ouf-x')) continue;
-    const x = document.createElement('span');
-    x.className = 'ouf-x';
-    x.title = 'Filter these creators';
-    x.textContent = '\u2715';
-    x.dataset.id = '';
+    if (blocked.has(k) || selfKeys.has(k)) return; // left unmarked, rechecked if that changes
+    x = makeX(id, 'Filter this creator');
+  } else {
+    // Collab line: a button with the names, no profile link
+    if (!holder.querySelector('button')) return; // not rendered yet, queued again when it is
+    x = makeX('', 'Filter these creators');
     x.dataset.collab = '1';
-    host.appendChild(x);
   }
+  holder.setAttribute(DONE, '');
+  if (holder.closest(EXCLUDED)) return;
+  // The holder clips its overflow, so the button goes beside it, not inside it
+  if (host.querySelector(':scope > .ouf-x')) return;
+  host.appendChild(x);
 }
 
-function addRowButtons(root) {
-  const rows = root.matches(FOLLOW_ROW) ? [root] : root.querySelectorAll(FOLLOW_ROW);
-  for (const row of rows) {
-    if (row.hasAttribute(DONE)) continue;
-    row.setAttribute(DONE, '');
-    const a = row.querySelector(PROFILE_LINK);
-    const id = a && idFromHref(a.getAttribute('href'));
-    if (!id || selfKeys.has(key(id))) continue;
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'ouf-f';
-    btn.title = 'Filter this creator';
-    btn.textContent = 'Filter';
-    btn.dataset.id = id;
-    row.appendChild(btn);
+function addRowButton(row) {
+  if (row.hasAttribute(DONE)) return;
+  row.setAttribute(DONE, '');
+  const a = row.querySelector(PROFILE_LINK);
+  const id = a && idFromHref(a.getAttribute('href'));
+  if (!id || selfKeys.has(key(id))) return;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'ouf-f';
+  btn.title = 'Filter this creator';
+  btn.textContent = 'Filter';
+  btn.dataset.id = id;
+  row.appendChild(btn);
+}
+
+// --- Skipping off-screen cards ---
+// objkt never removes cards during infinite scroll, so the page keeps growing (about
+// 37,000 elements after 17 loads). Cards well outside the visible area get
+// content-visibility:hidden, so the browser skips them completely until you scroll near
+// them again. Hovering and other changes then only cost as much as the cards around you.
+
+const FAR = 'data-ouf-far';
+const farObserver = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (e.isIntersecting) e.target.removeAttribute(FAR);
+    else e.target.setAttribute(FAR, '');
   }
+}, { rootMargin: '150% 0px' });
+
+function watchCards(n) {
+  if (n.tagName === 'O-CARD-LIST-ITEM') { farObserver.observe(n); return; }
+  if (!n.firstElementChild) return;
+  const cards = n.getElementsByTagName('o-card-list-item');
+  for (let i = 0; i < cards.length; i++) farObserver.observe(cards[i]);
 }
 
 function removeButtonsFor(k) {
@@ -504,7 +545,8 @@ const observer = new MutationObserver((records) => {
         const cls = n.className;
         if (cls === 'ouf-x' || cls === 'ouf-f') continue;
         scan(n);
-        queueButtons(n);
+        collectFor(n);
+        watchCards(n);
       }
     } else {
       // A link's address changed. Only act if it now points to a different creator
@@ -516,8 +558,14 @@ const observer = new MutationObserver((records) => {
       if (id === oldId) continue;
       const card = knownCard(a);
       if (card) recheckCard(card); else checkLink(a);
-      a.removeAttribute(DONE);
-      queueButtons(a);
+      const holder = a.closest(HOLDER);
+      if (holder) {
+        holder.removeAttribute(DONE);
+        const old = holder.parentElement && holder.parentElement.querySelector(':scope > .ouf-x');
+        if (old) old.remove();
+        pendingHolders.add(holder);
+        scheduleBatch();
+      }
     }
   }
 });
@@ -536,7 +584,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (removed) {
       recheckHidden(k => blocked.has(k));
       for (const h of document.querySelectorAll('o-holder-link[' + DONE + ']')) h.removeAttribute(DONE);
-      queueButtons(document.documentElement); // unblocked creators get their buttons back
+      queueEverything(); // unblocked creators get their buttons back
     }
     hideEverywhere();
   }
@@ -558,11 +606,12 @@ function start(r) {
   style.textContent = CSS;
   (document.head || root).appendChild(style);
   hideEverywhere();
+  watchCards(root);
   observer.observe(root, {
     childList: true, subtree: true,
     attributes: true, attributeFilter: ['href'], attributeOldValue: true
   });
-  queueButtons(root);
+  queueEverything();
 }
 
 chrome.storage.local.get(['blacklist', 'avatars', 'usernames', 'filteringEnabled', 'selfIds'], (r) => {
