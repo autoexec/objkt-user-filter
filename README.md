@@ -8,7 +8,7 @@ A small browser extension for [objkt.com](https://objkt.com) (the Tezos NFT mark
 
 Three ways to filter someone:
 
-- Click the **✕** next to a creator's name on any artwork tile.
+- Click the **✕** next to a creator's name on any artwork tile. On collab tiles with several artists, one ✕ filters all of them.
 - **Right-click** the artwork or their name.
 - Click **"Filter"** next to anyone in a profile's followers/following list.
 
@@ -23,7 +23,7 @@ The manifest asks for exactly this, nothing more:
 - `scripting` — to read a creator's name/avatar off the page when you filter them via right-click.
 - `host_permissions`: `https://objkt.com/*` only.
 
-No access to other sites. No wallet/clipboard access. No network calls to anything other than objkt.com itself (loading your own blocked-user avatars, which were already loaded by the page). The entire extension is ~550 lines of plain, unminified JavaScript — read `content.js` and `background.js` yourself, it's not long.
+No access to other sites. No wallet/clipboard access. No network calls to anything other than objkt.com itself (loading your own blocked-user avatars, which were already loaded by the page). The entire extension is about 1,000 lines of plain, unminified JavaScript — read `content.js` and `background.js` yourself, it's not long.
 
 ## Why GitHub-only
 
