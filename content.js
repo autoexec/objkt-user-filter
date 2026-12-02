@@ -28,12 +28,15 @@ html:not(.${OFF_CLASS}) [${HIDDEN}]{display:none!important}
 html.${OFF_CLASS} .ouf-x,html.${OFF_CLASS} .ouf-f{display:none!important}
 .ouf-x{cursor:pointer;color:#666;font-size:11px;margin-left:2px;padding:2px 4px;border-radius:3px;display:inline-flex;align-items:center;line-height:1;vertical-align:middle;flex-shrink:0;white-space:nowrap}
 .ouf-x:hover{color:#ff4444;background:rgba(255,68,68,0.15)}
+html.ouf-resolving .base-popover{opacity:0!important;pointer-events:none!important}
 .ouf-f{cursor:pointer;color:#4DAA6E;background:rgba(77,170,110,0.12);border:none;border-radius:0.5rem;padding:0.3rem 0.7rem;font-size:12px;font-weight:500;flex-shrink:0}
 `;
 
 let blocked = new Set();      // lookup keys: stored ids plus wallet aliases
 let pendingKeys = new Set();  // blocked on this page, not yet confirmed by storage
 let avatars = {};
+let usernames = {};
+let storedList = [];
 let selfIds = [];
 let selfKeys = new Set();
 
@@ -77,12 +80,21 @@ function walletFromSrc(src) {
   return m ? m[1] : null;
 }
 
+// Collab cards show only display names ("manytle, P1"), with no profile links, so they
+// are matched by the saved display names of filtered creators. Keys look like "n:manytle".
+function nameKey(name) {
+  return 'n:' + name.trim().toLowerCase();
+}
+
 function rebuildBlocked(list) {
+  storedList = list;
   blocked = new Set(pendingKeys);
   for (const id of list) {
     blocked.add(key(id));
     const w = walletFromSrc(avatars[id]); // wallet alias from the saved avatar
     if (w) blocked.add(w);
+    const n = usernames[id];
+    if (n && n.trim()) blocked.add(nameKey(n));
   }
 }
 
@@ -123,11 +135,38 @@ function checkLink(a) {
   if (card && !card.hasAttribute(HIDDEN)) card.setAttribute(HIDDEN, k);
 }
 
+// Collab attribution: <o-holder-link> with a button listing names, no profile link
+function collabButton(holder) {
+  if (holder.querySelector('a[href]')) return null;
+  return holder.querySelector('button');
+}
+
+function collabNames(btn) {
+  return btn.textContent.split(',').map(n => n.trim()).filter(Boolean);
+}
+
+function checkCollab(holder) {
+  const btn = collabButton(holder);
+  if (!btn) return;
+  for (const n of collabNames(btn)) {
+    const k = nameKey(n);
+    if (!blocked.has(k) || selfKeys.has(k)) continue;
+    const card = knownCard(holder);
+    if (card && !card.hasAttribute(HIDDEN)) card.setAttribute(HIDDEN, k);
+    return;
+  }
+}
+
 function scan(node) {
   if (node.tagName === 'A') { checkLink(node); return; }
+  const parent = node.parentElement;
+  if (parent && parent.tagName === 'O-HOLDER-LINK') checkCollab(parent);
   if (!node.firstElementChild) return;
   const links = node.getElementsByTagName('a');
   for (let i = 0; i < links.length; i++) checkLink(links[i]);
+  if (node.tagName === 'O-HOLDER-LINK') checkCollab(node);
+  const holders = node.getElementsByTagName('o-holder-link');
+  for (let i = 0; i < holders.length; i++) checkCollab(holders[i]);
 }
 
 function hideEverywhere() {
@@ -175,6 +214,8 @@ function runButtonBatch() {
 function addCardButtons(root) {
   let scope = root;
   if (scope.tagName === 'A' || scope.matches(HOLDER)) scope = scope.parentElement || scope;
+  else if (scope.parentElement && scope.parentElement.matches(HOLDER)) scope = scope.parentElement.parentElement || scope;
+  addCollabButtons(scope);
   for (const a of scope.querySelectorAll(HOLDER_LINK)) {
     if (a.hasAttribute(DONE)) continue;
     const href = a.getAttribute('href');
@@ -194,6 +235,26 @@ function addCardButtons(root) {
     btn.textContent = '✕';
     btn.dataset.id = id;
     host.appendChild(btn);
+  }
+}
+
+function addCollabButtons(scope) {
+  const holders = scope.tagName === 'O-HOLDER-LINK' ? [scope] : scope.querySelectorAll('o-holder-link:not([' + DONE + '])');
+  for (const h of holders) {
+    if (h.hasAttribute(DONE)) continue;
+    const btn = collabButton(h);
+    if (!btn) continue;
+    h.setAttribute(DONE, '');
+    if (h.closest(EXCLUDED)) continue;
+    const host = h.parentElement || h;
+    if (host.querySelector(':scope > .ouf-x')) continue;
+    const x = document.createElement('span');
+    x.className = 'ouf-x';
+    x.title = 'Filter these creators';
+    x.textContent = '\u2715';
+    x.dataset.id = '';
+    x.dataset.collab = '1';
+    host.appendChild(x);
   }
 }
 
@@ -217,7 +278,7 @@ function addRowButtons(root) {
 
 function removeButtonsFor(k) {
   for (const b of document.querySelectorAll('.ouf-x, .ouf-f')) {
-    if (key(b.dataset.id) === k) b.remove();
+    if (b.dataset.id && key(b.dataset.id) === k) b.remove();
   }
 }
 
@@ -264,7 +325,9 @@ document.addEventListener('click', (e) => {
   e.preventDefault();
   e.stopPropagation();
   const id = t.dataset.id;
-  if (t.classList.contains('ouf-x')) {
+  if (t.dataset.collab) {
+    blockCollab(t);
+  } else if (t.classList.contains('ouf-x')) {
     let a = null;
     for (const l of t.parentElement.querySelectorAll(HOLDER_LINK)) {
       if (idFromHref(l.getAttribute('href')) === id) { a = l; break; }
@@ -283,6 +346,70 @@ document.addEventListener('click', (e) => {
     blockNow(id, username, img && img.getAttribute('src'));
   }
 }, true);
+
+// Collab ✕: hide the card right away by its names, then open objkt's own creator list
+// for that card (invisibly) to read the creators' profile links, and filter each one.
+function blockCollab(x) {
+  const holder = x.parentElement.querySelector('o-holder-link');
+  const btn = holder && collabButton(holder);
+  x.remove();
+  if (!btn) return;
+  const names = collabNames(btn).map(nameKey);
+  for (const k of names) {
+    blocked.add(k);
+    pendingKeys.add(k);
+  }
+  hideEverywhere();
+  resolveCollab(btn).then((entries) => {
+    if (!entries.length) {
+      console.warn('[ObjktFilter] Could not read the creators of this collab; hidden for this session only');
+      return;
+    }
+    for (const e of entries) blockNow(e.id, e.name, e.avatar);
+    // Once saved, the stored names take over from these temporary ones
+    saveChain.then(() => { for (const k of names) pendingKeys.delete(k); });
+  });
+}
+
+function resolveCollab(btn) {
+  return new Promise((resolve) => {
+    const pop = btn.parentElement && btn.parentElement.querySelector('[popover]');
+    if (!pop) { resolve([]); return; }
+    const read = () => {
+      const byId = new Map();
+      for (const a of pop.querySelectorAll(PROFILE_LINK)) {
+        const id = idFromHref(a.getAttribute('href'));
+        if (!id || !isBare(a.getAttribute('href'))) continue;
+        const nameEl = a.querySelector('span.truncate') || a.querySelector('span');
+        const name = (nameEl ? nameEl.textContent : a.textContent).trim();
+        const row = a.closest('li') || a.parentElement;
+        const img = row && row.querySelector('img[src*="/h/tz"]');
+        const e = byId.get(id) || { id, name: '', avatar: null };
+        if (!e.name && name) e.name = name;
+        if (!e.avatar && img) e.avatar = img.getAttribute('src');
+        byId.set(id, e);
+      }
+      return byId.size ? [...byId.values()] : null;
+    };
+    let done = false;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      obs.disconnect();
+      clearTimeout(timer);
+      try { if (pop.matches(':popover-open')) pop.hidePopover(); } catch (e) {}
+      document.documentElement.classList.remove('ouf-resolving');
+      resolve(r || []);
+    };
+    const obs = new MutationObserver(() => { const r = read(); if (r) finish(r); });
+    obs.observe(pop, { childList: true, subtree: true });
+    const timer = setTimeout(() => finish(read()), 4000);
+    document.documentElement.classList.add('ouf-resolving');
+    btn.click();
+    const r = read();
+    if (r) finish(r);
+  });
+}
 
 // --- Self-detection (a few tries per page, then it stops) ---
 
@@ -400,13 +527,15 @@ const observer = new MutationObserver((records) => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (changes.avatars) avatars = changes.avatars.newValue || {};
-  if (changes.blacklist) {
+  if (changes.usernames) usernames = changes.usernames.newValue || {};
+  if (changes.blacklist || changes.usernames || changes.avatars) {
     const before = blocked;
-    rebuildBlocked(changes.blacklist.newValue || []);
+    rebuildBlocked(changes.blacklist ? (changes.blacklist.newValue || []) : storedList);
     let removed = false;
     for (const k of before) if (!blocked.has(k)) { removed = true; break; }
     if (removed) {
       recheckHidden(k => blocked.has(k));
+      for (const h of document.querySelectorAll('o-holder-link[' + DONE + ']')) h.removeAttribute(DONE);
       queueButtons(document.documentElement); // unblocked creators get their buttons back
     }
     hideEverywhere();
@@ -420,6 +549,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 function start(r) {
   avatars = r.avatars || {};
+  usernames = r.usernames || {};
   rebuildBlocked(r.blacklist || []);
   setSelf(r.selfIds || []);
   const root = document.documentElement;
@@ -435,7 +565,7 @@ function start(r) {
   queueButtons(root);
 }
 
-chrome.storage.local.get(['blacklist', 'avatars', 'filteringEnabled', 'selfIds'], (r) => {
+chrome.storage.local.get(['blacklist', 'avatars', 'usernames', 'filteringEnabled', 'selfIds'], (r) => {
   if (chrome.runtime.lastError) {
     console.error('[ObjktFilter] Storage read error:', chrome.runtime.lastError.message);
     return;
