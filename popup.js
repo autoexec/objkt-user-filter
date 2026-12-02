@@ -152,9 +152,6 @@ function removeCreator(creatorId) {
     chrome.storage.local.set({ blacklist: updated, usernames, avatars }, () => {
       loadFilteredList();
       loadFilteredCount();
-      chrome.tabs.query({ url: "https://objkt.com/*" }, (tabs) => {
-        tabs.forEach(tab => chrome.tabs.reload(tab.id));
-      });
     });
   });
 }
@@ -164,9 +161,6 @@ function clearAll() {
     chrome.storage.local.set({ blacklist: [], usernames: {}, avatars: {} }, () => {
       loadFilteredList();
       loadFilteredCount();
-      chrome.tabs.query({ url: "https://objkt.com/*" }, (tabs) => {
-        tabs.forEach(tab => chrome.tabs.reload(tab.id));
-      });
     });
   }
 }

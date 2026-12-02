@@ -1,57 +1,100 @@
 // Objkt User Filter - content script
 //
-// Hiding is done by a generated stylesheet: one rule per filtered creator using :has(),
-// so the browser hides their cards the moment they render. No page scanning is needed
-// for that. JavaScript only adds the filter buttons, and only on newly added elements.
+// Speed rules this file follows:
+// - Hiding happens inside the MutationObserver callback, which runs after new content is
+//   inserted but before the browser paints it, so blocked cards are never drawn.
+// - Each new link costs one string check and one Set lookup. The card is only looked up
+//   on a match, so the size of the filter list doesn't matter.
+// - The stylesheet is static and tiny. Hidden cards carry an attribute; turning filtering
+//   off flips one class on <html>.
+// - Filter buttons are added later, in idle batches, so they never slow hiding down.
 
-let blacklist = new Set();
-let filteringEnabled = true;
-let selfIds = [];
-
-const STYLE_ID = 'objkt-filter-style';
-const CARD_SELECTORS = ['o-card-list-item', 'app-token-card', '.result-item', '.token-card'];
-const HOLDER_SELECTOR = 'o-holder-link, app-data-resolved';
-const CREATOR_LINK = 'a[href^="/@"], a[href*="/users/"]';
-const HOLDER_CREATOR_LINK = 'o-holder-link a[href^="/@"], o-holder-link a[href*="/users/"], '
+const CARD = 'o-card-list-item, app-token-card, .result-item, .token-card, article';
+const HOLDER = 'o-holder-link, app-data-resolved';
+const PROFILE_LINK = 'a[href^="/@"], a[href*="/users/"]';
+const HOLDER_LINK = 'o-holder-link a[href^="/@"], o-holder-link a[href*="/users/"], '
   + 'app-data-resolved a[href^="/@"], app-data-resolved a[href*="/users/"]';
-
+const FOLLOW_ROW = 'o-follower-followee-modal li';
 // Zones to never touch: nav/header chrome, profile header/tabs, follower-followee UI
-const EXCLUDED_ZONES = 'nav, header, [role="tablist"], o-follower-followee, o-follower-followee-modal, '
+const EXCLUDED = 'nav, header, [role="tablist"], o-follower-followee, o-follower-followee-modal, '
   + 'o-profile-identity, o-hero-strip-background, app-tabs, app-user-hero, app-follower-followee, .composed-page-header';
+const HIDDEN = 'data-ouf-hidden';
+const DONE = 'data-ouf-done';
+const OFF_CLASS = 'ouf-off';
+const WALLET_IN_URL = /\/(?:h|v1)\/(tz[a-zA-Z0-9]+)\//;
 
-// --- Helpers ---
+const CSS = `
+html:not(.${OFF_CLASS}) [${HIDDEN}]{display:none!important}
+html.${OFF_CLASS} .ouf-x,html.${OFF_CLASS} .ouf-f{display:none!important}
+.ouf-x{cursor:pointer;color:#666;font-size:11px;margin-left:2px;padding:2px 4px;border-radius:3px;display:inline-flex;align-items:center;line-height:1;vertical-align:middle;flex-shrink:0;white-space:nowrap}
+.ouf-x:hover{color:#ff4444;background:rgba(255,68,68,0.15)}
+.ouf-f{cursor:pointer;color:#4DAA6E;background:rgba(77,170,110,0.12);border:none;border-radius:0.5rem;padding:0.3rem 0.7rem;font-size:12px;font-weight:500;flex-shrink:0}
+`;
 
-function extractCreatorId(href) {
-  if (!href) return null;
-  const usersMatch = href.match(/\/users\/([^\/\?]+)/);
-  if (usersMatch) return usersMatch[1];
-  const handleMatch = href.match(/\/@([^\/\?]+)/);
-  if (handleMatch) return `@${handleMatch[1]}`;
-  return null;
+let blocked = new Set();      // lookup keys: stored ids plus wallet aliases
+let pendingKeys = new Set();  // blocked on this page, not yet confirmed by storage
+let avatars = {};
+let selfIds = [];
+let selfKeys = new Set();
+
+// --- Ids ---
+
+// Handles are compared case-insensitively; wallet addresses are case-sensitive.
+function key(id) {
+  return id.charCodeAt(0) === 64 ? id.toLowerCase() : id;
+}
+
+function cut(s) {
+  let end = s.length;
+  for (const ch of ['/', '?', '#']) {
+    const i = s.indexOf(ch);
+    if (i !== -1 && i < end) end = i;
+  }
+  return s.slice(0, end);
+}
+
+// "/@name..." or ".../users/tz..." -> "@name" / "tz..."
+function idFromHref(h) {
+  if (!h) return null;
+  if (h.charCodeAt(0) === 47 && h.charCodeAt(1) === 64) {
+    const name = cut(h.slice(2));
+    return name ? '@' + name : null;
+  }
+  const i = h.indexOf('/users/');
+  if (i === -1) return null;
+  return cut(h.slice(i + 7)) || null;
 }
 
 // Bare profile links only: /@user or /users/tz... (no sub-paths like /@user/created)
-function isBareProfileHref(href) {
-  if (href.startsWith('/@')) return !href.slice(2).includes('/');
-  const i = href.indexOf('/users/');
-  if (i !== -1) return !href.slice(i + 7).includes('/');
-  return false;
+function isBare(h) {
+  if (h.charCodeAt(0) === 47 && h.charCodeAt(1) === 64) return !/[\/?#]/.test(h.slice(2));
+  const i = h.indexOf('/users/');
+  return i !== -1 && !/[\/?#]/.test(h.slice(i + 7));
 }
 
-function isSelf(id) {
-  return selfIds.includes(id);
+function walletFromSrc(src) {
+  const m = src && src.match(WALLET_IN_URL);
+  return m ? m[1] : null;
 }
 
-function cssString(value) {
-  return '"' + value.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+function rebuildBlocked(list) {
+  blocked = new Set(pendingKeys);
+  for (const id of list) {
+    blocked.add(key(id));
+    const w = walletFromSrc(avatars[id]); // wallet alias from the saved avatar
+    if (w) blocked.add(w);
+  }
 }
 
-// Walk up to a grid/list child (fallback for layouts not covered by CARD_SELECTORS)
-function findCardContainer(el) {
-  const known = el.closest(CARD_SELECTORS.join(', ') + ', article');
+// --- Hiding ---
+
+function cardOf(el) {
+  const known = el.closest(CARD);
   if (known) return known;
+  if (el.closest(EXCLUDED)) return null;
+  // Fallback for unknown layouts: the ancestor that sits in a list of siblings
   let node = el.parentElement;
-  for (let depth = 0; node && node !== document.body && depth < 8; depth++) {
+  for (let d = 0; node && node !== document.body && d < 8; d++) {
     const parent = node.parentElement;
     if (parent && parent.children.length > 2) return node;
     node = parent;
@@ -59,344 +102,335 @@ function findCardContainer(el) {
   return null;
 }
 
-// --- Stylesheet (hiding + button styles) ---
-
-function linkSelectorsFor(id) {
-  if (id.startsWith('@')) {
-    const path = '/@' + id.slice(1);
-    return [`a[href=${cssString(path)}]`, `a[href^=${cssString(path + '/')}]`, `a[href^=${cssString(path + '?')}]`];
-  }
-  const path = '/users/' + id;
-  return [`a[href$=${cssString(path)}]`, `a[href*=${cssString(path + '/')}]`, `a[href*=${cssString(path + '?')}]`];
+function checkLink(a) {
+  const id = idFromHref(a.getAttribute('href'));
+  if (!id) return;
+  const k = key(id);
+  if (!blocked.has(k) || selfKeys.has(k)) return;
+  const card = cardOf(a);
+  if (card && !card.hasAttribute(HIDDEN)) card.setAttribute(HIDDEN, k);
 }
 
-const BASE_CSS = `
-.objkt-filter-block-btn{cursor:pointer;color:#666;font-size:11px;margin-left:2px;padding:2px 4px;border-radius:3px;display:inline-flex;align-items:center;line-height:1;vertical-align:middle;flex-shrink:0;white-space:nowrap}
-.objkt-filter-block-btn:hover{color:#ff4444;background:rgba(255,68,68,0.15)}
-.objkt-filter-filter-btn{cursor:pointer;color:#4DAA6E;background:rgba(77,170,110,0.12);border:none;border-radius:0.5rem;padding:0.3rem 0.7rem;font-size:12px;font-weight:500;flex-shrink:0}
-`;
-
-function buildHideCss() {
-  if (!filteringEnabled) return '';
-  const ids = [...blacklist].filter(id => !isSelf(id));
-  if (ids.length === 0) return '';
-  const links = ids.flatMap(linkSelectorsFor).join(', ');
-  const cards = CARD_SELECTORS.map(card => `${card}:has(${links})`).join(',\n');
-  return `${cards},\n[data-objkt-filtered]{display:none !important}\n`;
+function scan(node) {
+  if (node.tagName === 'A') { checkLink(node); return; }
+  if (!node.firstElementChild) return;
+  const links = node.getElementsByTagName('a');
+  for (let i = 0; i < links.length; i++) checkLink(links[i]);
 }
 
-function getStyleEl() {
-  let el = document.getElementById(STYLE_ID);
-  if (!el) {
-    el = document.createElement('style');
-    el.id = STYLE_ID;
-    (document.head || document.documentElement).appendChild(el);
-  }
-  return el;
+function hideEverywhere() {
+  scan(document.documentElement);
 }
 
-function applyStyles() {
-  if (!document.documentElement) return; // init applies it once the root element exists
-  getStyleEl().textContent = BASE_CSS + buildHideCss();
+// Re-check one card from scratch (its link changed, or a creator was unblocked)
+function recheckCard(card) {
+  card.removeAttribute(HIDDEN);
+  scan(card);
 }
 
-// --- JS fallback hiding (cards the stylesheet can't target) ---
-
-function fallbackHide(root) {
-  if (!filteringEnabled || blacklist.size === 0) return;
-  for (const link of root.querySelectorAll(CREATOR_LINK)) {
-    const id = extractCreatorId(link.getAttribute('href'));
-    if (!id || !blacklist.has(id) || isSelf(id)) continue;
-    if (link.closest(EXCLUDED_ZONES)) continue;
-    const card = findCardContainer(link);
-    if (card) card.setAttribute('data-objkt-filtered', '');
+function recheckHidden(stillBlocked) {
+  for (const c of document.querySelectorAll(`[${HIDDEN}]`)) {
+    if (!stillBlocked(c.getAttribute(HIDDEN))) recheckCard(c);
   }
 }
 
-function clearFallback() {
-  for (const el of document.querySelectorAll('[data-objkt-filtered]')) {
-    el.removeAttribute('data-objkt-filtered');
+// --- Filter buttons (idle batches) ---
+
+let pendingRoots = [];
+let batchScheduled = false;
+
+function queueButtons(node) {
+  if (pendingRoots.length < 300) pendingRoots.push(node);
+  if (!batchScheduled) {
+    batchScheduled = true;
+    if (window.requestIdleCallback) requestIdleCallback(runButtonBatch, { timeout: 200 });
+    else setTimeout(runButtonBatch, 50);
   }
 }
 
-// --- Filter buttons ---
+function runButtonBatch() {
+  batchScheduled = false;
+  const roots = pendingRoots.length >= 300 ? [document.documentElement] : pendingRoots;
+  pendingRoots = [];
+  for (const root of roots) {
+    if (!root.isConnected) continue;
+    addCardButtons(root);
+    addRowButtons(root);
+  }
+  maybeDetectSelf();
+}
 
-function injectCardButtons(root) {
-  for (const link of root.querySelectorAll(HOLDER_CREATOR_LINK)) {
-    if (link.hasAttribute('data-objkt-btn')) continue;
-    link.setAttribute('data-objkt-btn', '');
-
-    const href = link.getAttribute('href');
-    if (!isBareProfileHref(href)) continue;
-    const id = extractCreatorId(href);
-    if (!id || isSelf(id) || blacklist.has(id)) continue;
-    if (link.closest(EXCLUDED_ZONES)) continue;
-
-    // The holder wrapper clips overflow, so the button goes next to it, not inside it
-    const holder = link.closest(HOLDER_SELECTOR);
+function addCardButtons(root) {
+  let scope = root;
+  if (scope.tagName === 'A' || scope.matches(HOLDER)) scope = scope.parentElement || scope;
+  for (const a of scope.querySelectorAll(HOLDER_LINK)) {
+    if (a.hasAttribute(DONE)) continue;
+    const href = a.getAttribute('href');
+    const id = idFromHref(href);
+    if (!id || !isBare(href)) { a.setAttribute(DONE, ''); continue; }
+    const k = key(id);
+    if (blocked.has(k) || selfKeys.has(k)) continue; // left unmarked, rechecked if that changes
+    a.setAttribute(DONE, '');
+    if (a.closest(EXCLUDED)) continue;
+    // The holder clips its overflow, so the button goes beside it, not inside it
+    const holder = a.closest(HOLDER);
     const host = holder.parentElement || holder;
-    if (host.querySelector(':scope > .objkt-filter-block-btn')) continue;
-
+    if (host.querySelector(':scope > .ouf-x')) continue;
     const btn = document.createElement('span');
-    btn.className = 'objkt-filter-block-btn';
+    btn.className = 'ouf-x';
     btn.title = 'Filter this creator';
     btn.textContent = '✕';
-    btn.dataset.creator = id;
+    btn.dataset.id = id;
     host.appendChild(btn);
   }
 }
 
-function injectPopoverButtons(root) {
-  const rows = root.matches?.('o-follower-followee-modal li')
-    ? [root]
-    : root.querySelectorAll('o-follower-followee-modal li');
+function addRowButtons(root) {
+  const rows = root.matches(FOLLOW_ROW) ? [root] : root.querySelectorAll(FOLLOW_ROW);
   for (const row of rows) {
-    if (row.hasAttribute('data-filter-injected')) continue;
-    row.setAttribute('data-filter-injected', '');
-
-    const link = row.querySelector(CREATOR_LINK);
-    if (!link) continue;
-    const id = extractCreatorId(link.getAttribute('href'));
-    if (!id || isSelf(id)) continue;
-
+    if (row.hasAttribute(DONE)) continue;
+    row.setAttribute(DONE, '');
+    const a = row.querySelector(PROFILE_LINK);
+    const id = a && idFromHref(a.getAttribute('href'));
+    if (!id || selfKeys.has(key(id))) continue;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'objkt-filter-filter-btn';
+    btn.className = 'ouf-f';
     btn.title = 'Filter this creator';
     btn.textContent = 'Filter';
-    btn.dataset.creator = id;
+    btn.dataset.id = id;
     row.appendChild(btn);
   }
 }
 
-function addToBlacklist(id, username, avatarUrl, done) {
-  chrome.storage.local.get(['blacklist', 'usernames', 'avatars'], (result) => {
-    if (chrome.runtime.lastError) {
-      console.error('[ObjktFilter] Storage error:', chrome.runtime.lastError.message);
-      return;
-    }
-    const bl = result.blacklist || [];
-    const un = result.usernames || {};
-    const av = result.avatars || {};
-    if (bl.includes(id)) return;
-    bl.push(id);
-    if (username) un[id] = username;
-    if (avatarUrl) av[id] = avatarUrl;
-    chrome.storage.local.set({ blacklist: bl, usernames: un, avatars: av }, () => {
-      if (chrome.runtime.lastError) {
-        console.error('[ObjktFilter] Write error:', chrome.runtime.lastError.message);
-        return;
-      }
-      // storage.onChanged rebuilds the stylesheet; apply locally right away too
-      blacklist.add(id);
-      applyStyles();
-      if (done) done();
-    });
-  });
+function removeButtonsFor(k) {
+  for (const b of document.querySelectorAll('.ouf-x, .ouf-f')) {
+    if (key(b.dataset.id) === k) b.remove();
+  }
 }
 
-// One click listener for every button
+// --- Blocking ---
+
+function blockNow(id, username, avatarUrl) {
+  const k = key(id);
+  const wallet = walletFromSrc(avatarUrl);
+  for (const x of [k, wallet]) {
+    if (!x) continue;
+    blocked.add(x);
+    pendingKeys.add(x);
+  }
+  hideEverywhere();   // every visible card by this creator, right away
+  removeButtonsFor(k);
+  save(id, username, avatarUrl, [k, wallet]);
+}
+
+// Saves run one after another, so quick clicks can't overwrite each other
+let saveChain = Promise.resolve();
+
+function save(id, username, avatarUrl, keys) {
+  saveChain = saveChain.then(() => new Promise((resolve) => {
+    chrome.storage.local.get(['blacklist', 'usernames', 'avatars'], (r) => {
+      if (chrome.runtime.lastError) { resolve(); return; }
+      const bl = r.blacklist || [];
+      if (bl.includes(id)) { resolve(); return; }
+      const un = r.usernames || {};
+      const av = r.avatars || {};
+      bl.push(id);
+      if (username) un[id] = username;
+      if (avatarUrl) av[id] = avatarUrl;
+      chrome.storage.local.set({ blacklist: bl, usernames: un, avatars: av }, () => {
+        for (const x of keys) if (x) pendingKeys.delete(x);
+        resolve();
+      });
+    });
+  }));
+}
+
 document.addEventListener('click', (e) => {
-  const btn = e.target.closest?.('.objkt-filter-block-btn, .objkt-filter-filter-btn');
-  if (!btn) return;
+  const t = e.target;
+  if (!t.classList || !(t.classList.contains('ouf-x') || t.classList.contains('ouf-f'))) return;
   e.preventDefault();
   e.stopPropagation();
-  const id = btn.dataset.creator;
-
-  if (btn.classList.contains('objkt-filter-block-btn')) {
-    const link = btn.parentElement.querySelector(HOLDER_CREATOR_LINK);
-    const card = findCardContainer(btn);
-    const nameEl = link && (link.querySelector('span.truncate') || link.querySelector('b') || link.querySelector('span'));
-    const username = nameEl ? nameEl.textContent.trim() : (link ? link.textContent.trim() : '');
-    const avatarImg = (card || btn.parentElement).querySelector('img[src*="/h/tz"]');
-    addToBlacklist(id, username, avatarImg ? avatarImg.getAttribute('src') : null, () => {
-      if (card) card.setAttribute('data-objkt-filtered', '');
-    });
+  const id = t.dataset.id;
+  if (t.classList.contains('ouf-x')) {
+    let a = null;
+    for (const l of t.parentElement.querySelectorAll(HOLDER_LINK)) {
+      if (idFromHref(l.getAttribute('href')) === id) { a = l; break; }
+    }
+    const holder = a ? a.closest(HOLDER) : t.parentElement;
+    const nameEl = a && (a.querySelector('span.truncate') || a.querySelector('b') || a.querySelector('span'));
+    const username = nameEl ? nameEl.textContent.trim() : (a ? a.textContent.trim() : '');
+    const img = holder.querySelector('img[src*="/h/tz"]');
+    blockNow(id, username, img && img.getAttribute('src'));
   } else {
-    const row = btn.closest('li');
-    const nameEl = row.querySelector('a.font-medium') || row.querySelector(CREATOR_LINK);
-    const avatarImg = row.querySelector('img[src*="/h/tz"]');
-    addToBlacklist(id, nameEl ? nameEl.textContent.trim() : '', avatarImg ? avatarImg.getAttribute('src') : null, () => {
-      row.remove();
-    });
+    const row = t.closest('li');
+    const nameEl = row.querySelector('a.font-medium') || row.querySelector('a');
+    const img = row.querySelector('img[src*="/h/tz"]');
+    const username = nameEl ? nameEl.textContent.trim() : '';
+    row.remove();
+    blockNow(id, username, img && img.getAttribute('src'));
   }
 }, true);
 
-// --- Self-detection (logged-in user) ---
+// --- Self-detection (a few tries per page, then it stops) ---
+
+let selfTries = 0;
+let selfUrl = location.href;
+let lastSelfTry = 0;
+
+function setSelf(ids) {
+  selfIds = ids;
+  selfKeys = new Set(ids.map(key));
+}
 
 function hasSelfHandle() {
-  return selfIds.some(id => id.startsWith('@'));
+  return selfIds.some(id => id.charCodeAt(0) === 64);
 }
 
-function addSelf(id) {
-  if (selfIds.includes(id)) return false;
-  selfIds.push(id);
-  console.log('[ObjktFilter] Detected self:', id);
-  return true;
-}
+function maybeDetectSelf() {
+  if (location.href !== selfUrl) { selfUrl = location.href; selfTries = 0; }
+  if (selfTries >= 10) return;
+  const now = Date.now();
+  if (now - lastSelfTry < 1000) return;
+  lastSelfTry = now;
+  selfTries++;
 
-function detectSelf() {
-  if (hasSelfHandle()) return;
-  let changed = false;
-
-  let wallet = selfIds.find(id => id.startsWith('tz')) || null;
-  if (!wallet) {
-    for (const img of document.querySelectorAll('o-header img[src*="objkt"], o-button img[src*="objkt"], app-header img[src*="objkt"]')) {
-      const m = img.getAttribute('src').match(/\/(?:h|v1)\/(tz[a-zA-Z0-9]+)\//);
-      if (m) { wallet = m[1]; changed = addSelf(wallet) || changed; break; }
-    }
+  const before = selfIds.join(' ');
+  let wallet = null;
+  for (const img of document.querySelectorAll('o-header img[src*="objkt"], o-button img[src*="objkt"], app-header img[src*="objkt"]')) {
+    wallet = walletFromSrc(img.getAttribute('src'));
+    if (wallet) break;
   }
-
-  const editLink = document.querySelector('a[href*="/edit"]');
-  const editMatch = editLink && editLink.getAttribute('href').match(/\/@([^\/]+)\/edit/);
-  if (editMatch) changed = addSelf(`@${editMatch[1]}`) || changed;
+  if (wallet && !selfIds.includes(wallet)) setSelf([wallet]); // first detection, or a different account
 
   if (!hasSelfHandle()) {
-    const el = document.querySelector('o-profile-identity span[title^="@"]') || document.querySelector('.composed-page-header .domain');
-    const handle = el && (el.getAttribute('title') || el.textContent).trim();
-    if (handle && handle.startsWith('@')) changed = addSelf(handle) || changed;
+    const edit = document.querySelector('a[href^="/@"][href$="/edit"]');
+    const m = edit && edit.getAttribute('href').match(/^\/@([^\/]+)\/edit/);
+    if (m) setSelf([...selfIds, '@' + m[1]]);
   }
 
   if (wallet && !hasSelfHandle()) {
-    for (const img of document.querySelectorAll(`img[src*=${cssString(wallet)}]`)) {
-      const card = img.closest('o-holder-link, o-holder-card, app-data-resolved, app-user-avatar');
-      const link = card && card.querySelector('a[href^="/@"]');
-      if (link && isBareProfileHref(link.getAttribute('href'))) {
-        changed = addSelf(`@${link.getAttribute('href').slice(2)}`) || changed;
-        break;
-      }
-    }
+    const img = document.querySelector(`o-holder-link img[src*="/${wallet}/"]`);
+    const a = img && img.closest('o-holder-link').querySelector('a[href^="/@"]');
+    if (a && isBare(a.getAttribute('href'))) setSelf([...selfIds, '@' + a.getAttribute('href').slice(2)]);
   }
 
-  if (changed) {
+  if (hasSelfHandle()) selfTries = 10; // found: no more tries on this page
+  if (selfIds.join(' ') !== before) {
     chrome.storage.local.set({ selfIds });
-    applyStyles();
+    recheckHidden(k => !selfKeys.has(k));
+    for (const k of selfKeys) removeButtonsFor(k);
   }
 }
 
-// --- Right-click context menu support ---
-// Resolves the creator for the whole card under the cursor and hands it to background.js
-// ahead of time (it can't see the clicked element itself).
+// --- Right-click menu support ---
+// Resolves the creator of the card under the cursor and hands it to background.js ahead
+// of time (the context menu itself can't see the clicked element).
 
 document.addEventListener('contextmenu', (e) => {
-  const card = findCardContainer(e.target);
-  const holderLink = card ? card.querySelector('o-holder-link a[href^="/@"], o-holder-link a[href*="/users/"]') : null;
-  const link = holderLink || e.target.closest?.(CREATOR_LINK);
-  const id = link && !link.closest(EXCLUDED_ZONES) ? extractCreatorId(link.getAttribute('href')) : null;
-  if (!id) {
-    chrome.runtime.sendMessage({ action: 'setContextCreator', data: null }).catch(() => {});
-    return;
+  const card = e.target.closest?.(CARD);
+  const a = (card && card.querySelector(HOLDER_LINK)) || e.target.closest?.(PROFILE_LINK);
+  const id = a && !a.closest(EXCLUDED) ? idFromHref(a.getAttribute('href')) : null;
+  let data = null;
+  if (id) {
+    const nameEl = a.querySelector('span.truncate') || a.querySelector('b') || a.querySelector('span');
+    const img = (a.closest(HOLDER) || a).querySelector('img[src*="/h/tz"]');
+    data = {
+      creatorId: id,
+      username: nameEl ? nameEl.textContent.trim() : a.textContent.trim(),
+      avatarUrl: img ? img.getAttribute('src') : null
+    };
   }
-  const nameEl = link.querySelector('span.truncate') || link.querySelector('b') || link.querySelector('span');
-  const username = nameEl ? nameEl.textContent.trim() : link.textContent.trim();
-  const avatarImg = (card || link).querySelector('img[src*="/h/tz"]');
-  chrome.runtime.sendMessage({
-    action: 'setContextCreator',
-    data: { creatorId: id, username, avatarUrl: avatarImg ? avatarImg.getAttribute('src') : null }
-  }).catch(() => {});
+  chrome.runtime.sendMessage({ action: 'setContextCreator', data }).catch(() => {});
 }, true);
 
-// --- Processing new content ---
-// Added nodes are collected and handled in one batch at most every 100 ms. Unlike a
-// debounce, constant page activity can't keep postponing it.
-
-let pending = [];
-let scheduled = false;
-const MAX_PENDING = 200;
-
-function processRoot(root) {
-  // querySelectorAll skips the root itself, so start one level up when the added node
-  // is a link or holder wrapper
-  if (root.matches(CREATOR_LINK) || root.matches(HOLDER_SELECTOR)) root = root.parentElement || root;
-  fallbackHide(root);
-  if (filteringEnabled) {
-    injectCardButtons(root);
-    injectPopoverButtons(root);
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.action === 'creatorFiltered' && msg.creatorId) {
+    const k = key(msg.creatorId);
+    blocked.add(k);
+    hideEverywhere();
+    removeButtonsFor(k);
   }
-}
-
-function flush() {
-  scheduled = false;
-  if (!document.body) return;
-  const roots = pending.length > MAX_PENDING ? [document.body] : pending.filter(n => n.isConnected);
-  pending = [];
-  if (!hasSelfHandle()) detectSelf();
-  for (const root of roots) processRoot(root);
-}
-
-function schedule() {
-  if (scheduled) return;
-  scheduled = true;
-  setTimeout(flush, 100);
-}
-
-const observer = new MutationObserver((mutations) => {
-  for (const m of mutations) {
-    for (const node of m.addedNodes) {
-      if (node.nodeType === 1 && !node.classList.contains('objkt-filter-block-btn') && !node.classList.contains('objkt-filter-filter-btn')) {
-        if (pending.length <= MAX_PENDING) pending.push(node);
-      }
-    }
-  }
-  if (pending.length) schedule();
 });
 
-// --- Storage sync ---
+// --- Watching the page ---
+
+const observer = new MutationObserver((records) => {
+  for (const r of records) {
+    if (r.type === 'childList') {
+      const added = r.addedNodes;
+      for (let i = 0; i < added.length; i++) {
+        const n = added[i];
+        if (n.nodeType !== 1) continue;
+        const cls = n.className;
+        if (cls === 'ouf-x' || cls === 'ouf-f') continue;
+        scan(n);
+        queueButtons(n);
+      }
+    } else {
+      // A link's address changed. Only act if it now points to a different creator
+      // (the card may have been reused for another token).
+      const a = r.target;
+      if (a.tagName !== 'A') continue;
+      const id = idFromHref(a.getAttribute('href'));
+      const oldId = idFromHref(r.oldValue);
+      if (id === oldId) continue;
+      const card = a.closest(CARD);
+      if (card) recheckCard(card); else checkLink(a);
+      a.removeAttribute(DONE);
+      queueButtons(a);
+    }
+  }
+});
+
+// --- Settings changes (popup, context menu, other tabs) ---
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
+  if (changes.avatars) avatars = changes.avatars.newValue || {};
   if (changes.blacklist) {
-    blacklist = new Set(changes.blacklist.newValue || []);
-    clearFallback();
-    if (document.body) fallbackHide(document.body);
+    const before = blocked;
+    rebuildBlocked(changes.blacklist.newValue || []);
+    let removed = false;
+    for (const k of before) if (!blocked.has(k)) { removed = true; break; }
+    if (removed) {
+      recheckHidden(k => blocked.has(k));
+      queueButtons(document.documentElement); // unblocked creators get their buttons back
+    }
+    hideEverywhere();
   }
   if (changes.filteringEnabled) {
-    filteringEnabled = changes.filteringEnabled.newValue !== false;
-    if (!filteringEnabled) clearFallback();
-    else if (document.body) processRoot(document.body);
-  }
-  if (changes.blacklist || changes.filteringEnabled) applyStyles();
-});
-
-chrome.runtime.onMessage.addListener((message) => {
-  if (message.action === 'creatorFiltered' && !blacklist.has(message.creatorId)) {
-    blacklist.add(message.creatorId);
-    applyStyles();
+    document.documentElement.classList.toggle(OFF_CLASS, changes.filteringEnabled.newValue === false);
   }
 });
 
-// --- Init (runs at document_start) ---
+// --- Start (document_start) ---
 
-chrome.storage.local.get(['blacklist', 'filteringEnabled', 'selfIds'], (result) => {
+function start(r) {
+  avatars = r.avatars || {};
+  rebuildBlocked(r.blacklist || []);
+  setSelf(r.selfIds || []);
+  const root = document.documentElement;
+  root.classList.toggle(OFF_CLASS, r.filteringEnabled === false);
+  const style = document.createElement('style');
+  style.textContent = CSS;
+  (document.head || root).appendChild(style);
+  hideEverywhere();
+  observer.observe(root, {
+    childList: true, subtree: true,
+    attributes: true, attributeFilter: ['href'], attributeOldValue: true
+  });
+  queueButtons(root);
+}
+
+chrome.storage.local.get(['blacklist', 'avatars', 'filteringEnabled', 'selfIds'], (r) => {
   if (chrome.runtime.lastError) {
     console.error('[ObjktFilter] Storage read error:', chrome.runtime.lastError.message);
     return;
   }
-  blacklist = new Set(result.blacklist || []);
-  filteringEnabled = result.filteringEnabled !== false;
-  selfIds = result.selfIds || [];
-  applyStyles();
-});
-
-function attach() {
-  applyStyles();
-  observer.observe(document.documentElement, { childList: true, subtree: true });
-}
-if (document.documentElement) {
-  attach();
-} else {
-  const rootWatcher = new MutationObserver(() => {
-    if (document.documentElement) { rootWatcher.disconnect(); attach(); }
+  if (document.documentElement) { start(r); return; }
+  const wait = new MutationObserver(() => {
+    if (document.documentElement) { wait.disconnect(); start(r); }
   });
-  rootWatcher.observe(document, { childList: true });
-}
-
-function start() {
-  detectSelf();
-  processRoot(document.body);
-}
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', start, { once: true });
-} else {
-  start();
-}
+  wait.observe(document, { childList: true });
+});
