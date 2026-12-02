@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      width: 220px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #1E1E1E;
+      color: #ffffff;
+      overflow: hidden;
+    }
+    
+    body.manage-active {
+      width: 300px;
+      height: 600px;
+    }
+    
+    body.donation-active {
+      width: 260px;
+    }
+    
+    /* Main View */
+    #mainView {
+      padding: 20px 16px 16px;
+      text-align: center;
+    }
+    
+    #mainView.hidden {
+      display: none;
+    }
+    
+    .title {
+      font-size: 18px;
+      font-weight: 600;
+      margin-bottom: 0px;
+      color: #fff;
+    }
+    
+    .version {
+      font-size: 11px;
+      color: #999;
+      margin-bottom: 2px;
+    }
+    
+    .thanks-link {
+      font-size: 11px;
+      color: #4DAA6E;
+      cursor: pointer;
+      margin-bottom: 0px;
+      display: inline-block;
+    }
+    
+    .thanks-link:hover {
+      text-decoration: underline;
+    }
+    
+    .self-display {
+      font-size: 11px;
+      color: #888;
+      margin-bottom: 4px;
+      min-height: 16px;
+    }
+    
+    .count-display {
+      font-size: 46px;
+      font-weight: 600;
+      line-height: 1;
+      margin-bottom: 0;
+      margin-top: 8px;
+      color: #fff;
+      text-shadow: 0 0 8px rgba(77, 170, 110, 0.4);
+    }
+    
+    .count-label {
+      font-size: 14px;
+      color: #aaa;
+      font-weight: 500;
+      margin-top: -2px;
+      margin-bottom: 12px;
+    }
+    
+    .button {
+      width: 100%;
+      padding: 6px 16px;
+      border: none;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      margin-bottom: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    
+    .button-manage {
+      background: #4DAA6E;
+      color: white;
+    }
+    
+    .button:hover {
+      opacity: 0.9;
+    }
+    
+    .toggle-section {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 12px 0;
+      margin-bottom: 8px;
+    }
+    
+    .toggle-label {
+      font-size: 13px;
+      font-weight: 400;
+      color: #ccc;
+    }
+    
+    .toggle-switch {
+      position: relative;
+      width: 44px;
+      height: 22px;
+    }
+    
+    .toggle-switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: #555;
+      border-radius: 22px;
+      transition: 0.3s;
+    }
+    
+    .slider:before {
+      position: absolute;
+      content: "";
+      height: 16px;
+      width: 16px;
+      left: 3px;
+      bottom: 3px;
+      background-color: white;
+      border-radius: 50%;
+      transition: 0.3s;
+    }
+    
+    input:checked + .slider {
+      background-color: #4DAA6E;
+    }
+    
+    input:checked + .slider:before {
+      transform: translateX(22px);
+    }
+    
+    .instructions {
+      font-size: 10px;
+      color: #777;
+      line-height: 1.5;
+    }
+    
+    /* Manage View */
+    #manageView {
+      display: none;
+      flex-direction: column;
+      background: #1E1E1E;
+      overflow: hidden;
+      height: 100%;
+    }
+    
+    #manageView.active {
+      display: flex;
+    }
+    
+    .manage-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid #444;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    
+    .back-button {
+      background: transparent;
+      border: none;
+      color: #4DAA6E;
+      font-size: 14px;
+      cursor: pointer;
+      padding: 4px;
+    }
+    
+    .manage-title {
+      font-size: 15px;
+      font-weight: 600;
+    }
+    
+    .filtered-count {
+      font-size: 11px;
+      color: #999;
+    }
+
+    .search-bar {
+      padding: 8px 16px 0;
+      flex-shrink: 0;
+    }
+
+    .search-input {
+      width: 100%;
+      background: #2a2a2a;
+      color: #eee;
+      border: 1px solid #444;
+      border-radius: 4px;
+      font-size: 12px;
+      padding: 6px 8px;
+    }
+
+    .search-input:focus {
+      outline: none;
+      border-color: #4DAA6E;
+    }
+
+    .search-input::placeholder {
+      color: #777;
+    }
+
+    .sort-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 16px;
+      border-bottom: 1px solid #333;
+      flex-shrink: 0;
+    }
+
+    .sort-label {
+      font-size: 11px;
+      color: #999;
+    }
+
+    .sort-select {
+      background: #2a2a2a;
+      color: #eee;
+      border: 1px solid #444;
+      border-radius: 4px;
+      font-size: 11px;
+      padding: 3px 6px;
+      cursor: pointer;
+    }
+
+    .sort-select:hover {
+      border-color: #666;
+    }
+
+    .sort-select:focus {
+      outline: none;
+      border-color: #4DAA6E;
+    }
+
+    .creator-list {
+      overflow-y: auto;
+      padding: 0;
+      background: #1E1E1E;
+      flex: 1;
+      min-height: 0;
+    }
+    
+    .creator-list::-webkit-scrollbar {
+      width: 6px;
+    }
+    
+    .creator-list::-webkit-scrollbar-track {
+      background: #1E1E1E;
+    }
+    
+    .creator-list::-webkit-scrollbar-thumb {
+      background: #444;
+      border-radius: 3px;
+    }
+    
+    .creator-item {
+      padding: 6px 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border-bottom: 1px solid #333;
+    }
+    
+    .creator-item:last-child {
+      border-bottom: none;
+    }
+    
+    .creator-avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #333;
+    }
+    
+    .creator-info {
+      flex: 1;
+      overflow: hidden;
+    }
+    
+    .creator-name {
+      font-size: 14px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: #eee;
+      text-decoration: none;
+      display: block;
+    }
+    
+    .creator-name:hover {
+      color: #4DAA6E;
+      text-decoration: underline;
+    }
+    
+    .creator-address {
+      font-size: 10px;
+      color: #999;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    
+    .unfilter-btn {
+      background: #4DAA6E;
+      color: white;
+      border: none;
+      padding: 4px 10px;
+      border-radius: 4px;
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    
+    .unfilter-btn:hover {
+      background: #45a049;
+    }
+    
+    .clear-all-btn {
+      width: 100%;
+      padding: 8px;
+      background: #444;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    
+    .clear-all-btn:hover {
+      background: #555;
+    }
+    
+    .manage-footer {
+      border-top: 1px solid #444;
+      padding: 10px 12px;
+      flex-shrink: 0;
+    }
+    
+    .manage-actions {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    
+    .action-btn {
+      flex: 1;
+      padding: 5px;
+      border: 1px solid #555;
+      border-radius: 4px;
+      font-size: 11px;
+      cursor: pointer;
+      background: transparent;
+      color: #aaa;
+    }
+    
+    .action-btn:hover {
+      background: #333;
+      border-color: #666;
+      color: #ccc;
+    }
+    
+    .import-status {
+      font-size: 10px;
+      text-align: center;
+      padding: 2px 0 4px;
+      min-height: 14px;
+    }
+    
+    .import-status.success {
+      color: #4DAA6E;
+    }
+    
+    .import-status.error {
+      color: #e55;
+    }
+    
+    .empty {
+      text-align: center;
+      color: #777;
+      padding: 32px 16px;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+    
+    /* Donation View */
+    #donationView {
+      display: none;
+      flex-direction: column;
+      padding: 20px;
+      position: relative;
+    }
+    
+    #donationView.active {
+      display: flex;
+    }
+    
+    .donation-header {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      margin-bottom: 12px;
+      position: relative;
+    }
+    
+    .donation-title {
+      font-size: 18px;
+      font-weight: 600;
+      color: #fff;
+      text-align: center;
+    }
+    
+    .close-button {
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      background: transparent;
+      border: none;
+      color: #888;
+      font-size: 24px;
+      cursor: pointer;
+      padding: 0;
+      width: 24px;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      font-weight: 300;
+    }
+    
+    .close-button:hover {
+      color: #fff;
+    }
+    
+    .donation-description {
+      font-size: 11px;
+      color: #aaa;
+      line-height: 1.4;
+      margin-bottom: 16px;
+      text-align: center;
+    }
+    
+    .qr-container {
+      background: white;
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      width: 164px;
+      height: 164px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    
+    .qr-code {
+      width: 140px;
+      height: 140px;
+    }
+    
+    .address-display {
+      font-family: monospace;
+      font-size: 8pt;
+      text-align: center;
+      margin-bottom: 16px;
+      word-break: break-all;
+      line-height: 1.5;
+      letter-spacing: 0.5px;
+      color: #fff;
+      padding: 0 8px;
+    }
+    
+    .warning-text {
+      font-size: 8pt;
+      color: #aaa;
+      text-align: center;
+      margin: -10px 0 10px 0;
+      line-height: 1.2;
+    }
+    
+    .copy-button {
+      width: 100%;
+      padding: 8px;
+      background: #4DAA6E;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    
+    .copy-button:hover {
+      opacity: 0.9;
+    }
+    
+    .copy-button.copied {
+      background: #45a049;
+    }
+  </style>
+</head>
+<body>
+  <!-- Main View -->
+  <div id="mainView">
+    <div class="title">Objkt User Filter</div>
+    <div class="version">v2.0.4</div>
+    <div class="thanks-link" id="thanksLink">About</div>
+    
+    <div class="self-display" id="selfDisplay"></div>
+    
+    <div class="count-display" id="filteredCount">0</div>
+    <div class="count-label">Users Filtered</div>
+    
+    <button class="button button-manage" id="manageBtn">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 0px;">
+        <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+      </svg>
+      Manage
+    </button>
+    
+    <div class="toggle-section">
+      <span class="toggle-label">Enable filtering</span>
+      <label class="toggle-switch">
+        <input type="checkbox" id="enableToggle" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+    
+    <div class="instructions">
+      <div style="margin-bottom:4px;">Filter a creator:</div>
+      <ul style="list-style:none;text-align:left;display:inline-block;margin:0;padding:0;">
+        <li>&#x2022; Click the &#x2715; next to their name</li>
+        <li>&#x2022; Right-click the artwork or their name</li>
+        <li>&#x2022; Click "Filter" in a followers/following list</li>
+      </ul>
+    </div>
+  </div>
+  
+  <!-- Manage View -->
+  <div id="manageView">
+    <div class="manage-header">
+      <button class="back-button" id="backBtn">&larr; Back</button>
+      <div>
+        <div class="manage-title">Filtered Users</div>
+        <div class="filtered-count" id="manageFilteredCount">0 filtered</div>
+      </div>
+    </div>
+    
+    <div class="search-bar">
+      <input type="text" class="search-input" id="searchInput" placeholder="Search by address or username&hellip;">
+    </div>
+
+    <div class="sort-bar">
+      <span class="sort-label">Sort by</span>
+      <select class="sort-select" id="sortSelect">
+        <option value="date-desc">Newest first</option>
+        <option value="date-asc">Oldest first</option>
+        <option value="alpha-asc">A &rarr; Z</option>
+        <option value="alpha-desc">Z &rarr; A</option>
+      </select>
+    </div>
+
+    <div class="creator-list" id="creatorList"></div>
+    
+    <div class="manage-footer">
+      <div class="manage-actions">
+        <button class="action-btn" id="exportBtn">Export</button>
+        <button class="action-btn" id="importBtn">Import</button>
+        <input type="file" id="importFile" accept=".json" style="display:none">
+      </div>
+      <div class="import-status" id="importStatus"></div>
+      <button class="clear-all-btn" id="clearAll">Clear All</button>
+    </div>
+  </div>
+  
+  <!-- Donation View -->
+  <div id="donationView">
+    <button class="close-button" id="closeBtn">&times;</button>
+    
+    <div class="donation-header">
+      <h1 class="donation-title">Bribe Jar (Optional)</h1>
+    </div>
+
+    <div class="donation-description">
+      Doesn't unlock anything. Doesn't do anything, really. Just sits here looking hopeful.
+    </div>
+    
+    <div class="qr-container">
+      <img class="qr-code" id="qrCode" alt="Tezos QR Code">
+    </div>
+    
+    <div class="address-display" id="addressDisplay">
+      tz1WevcEJ5GkiWNeMwA1QANmqvdWYabvxPjg
+    </div>
+    
+    <div class="warning-text">
+      Send only XTZ to this address
+    </div>
+    
+    <button class="copy-button" id="copyBtn">Copy Address</button>
+  </div>
+  
+  <script src="popup.js"></script>
+</body>
+</html>
